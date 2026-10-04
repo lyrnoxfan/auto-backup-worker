@@ -26,6 +26,7 @@ jobs:
     timeout-minutes: 30
     strategy:
       fail-fast: false # 两个仓库互相独立，一个失败不取消另一个
+      max-parallel: 1 # 串行上传，避免服务器并发 PUT 出怪问题
       matrix:
         repo: [AstroPages, Blog-APK]
 
