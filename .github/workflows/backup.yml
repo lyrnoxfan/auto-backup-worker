@@ -1,0 +1,62 @@
+# 每天 00:00 和 12:00（北京时间）把两个私有仓库的完整 git 历史
+# 打成 git bundle，上传到 https://p.lyrnox.com/dav/
+# 文件名：<repo>-YYYYMMDD-HHMM.bundle（带小时，区分一天两次）
+#
+# 注意：按用户要求，旧备份永不删除，只增不减。
+#
+# 需要在仓库 Settings -> Secrets and variables -> Actions 里加：
+#   BACKUP_PAT   - classic PAT（repo scope），用来 clone 两个私有仓库
+#   WEBDAV_USER  - p.lyrnox.com/dav 的账号
+#   WEBDAV_PASS  - p.lyrnox.com/dav 的密码
+
+name: repo-backup
+
+on:
+  schedule:
+    - cron: "0 4,16 * * *" # 每天 12:00 / 00:00（北京时间，UTC+8）
+  workflow_dispatch: # 允许在 Actions 页面手动点 Run workflow 立即跑一次
+
+concurrency:
+  group: repo-backup
+  cancel-in-progress: false
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      matrix:
+        repo: [AstroPages, Blog-APK]
+
+    steps:
+      - name: Checkout full history
+        uses: actions/checkout@v4
+        with:
+          repository: xxxooooxxx/${{ matrix.repo }}
+          token: ${{ secrets.BACKUP_PAT }}
+          fetch-depth: 0 # 完整历史：所有分支、标签、全部提交
+          path: repo
+
+      - name: Create git bundle
+        run: |
+          cd repo
+          TS=$(TZ=Asia/Shanghai date +"%Y%m%d-%H%M")
+          echo "TS=$TS" >> "$GITHUB_ENV"
+          FILE="${{ matrix.repo }}-${TS}.bundle"
+          git bundle create "../$FILE" --all
+          git bundle verify "../$FILE"
+          ls -lh "../$FILE"
+
+      - name: Upload to WebDAV
+        run: |
+          FILE="${{ matrix.repo }}-${TS}.bundle"
+          code=$(curl -s -m 600 -u "${{ secrets.WEBDAV_USER }}:${{ secrets.WEBDAV_PASS }}" \
+            -T "$FILE" -w "%{http_code}" -o /tmp/dav.out \
+            "https://p.lyrnox.com/dav/$FILE")
+          echo "HTTP $code"
+          cat /tmp/dav.out; echo
+          if [ "$code" != "200" ] && [ "$code" != "201" ] && [ "$code" != "204" ]; then
+            echo "webdav upload failed with HTTP $code"
+            exit 1
+          fi
+          echo "uploaded $FILE"

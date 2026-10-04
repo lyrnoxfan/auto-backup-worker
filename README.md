@@ -1,83 +1,58 @@
 # auto-backup-worker
 
-每天自动把两个私有仓库的 HEAD 快照打包成 `tar.gz`，上传到
-`https://p.lyrnox.com/dav/`，每个仓库只保留最近 4 份，旧的自动删除。
+每天 00:00 和 12:00（北京时间）自动把两个私有仓库的**完整 git 历史**
+打成 `git bundle`，上传到 `https://p.lyrnox.com/dav/`。
+旧备份**永不删除**，只增不减。
 
 - 仓库：`xxxooooxxx/AstroPages`（网站）、`xxxooooxxx/Blog-APK`（App）
-- 文件名：`AstroPages-20261004.tar.gz`、`Blog-APK-20261004.tar.gz`
-- 方式：GitHub tarball API → Worker 流式转发 PUT 到 WebDAV，不在任何地方落盘
-
-注意：这是 HEAD 快照备份（代码+文件），不是完整 git 历史。
-完整历史的 `git bundle` 仍需在本地手动做。
+- 文件名：`AstroPages-20261004-1200.bundle`、`Blog-APK-20261004-0000.bundle`
+- 方式：GitHub Actions 里 `git clone` 完整历史 → `git bundle create --all`
+  → `curl` PUT 到 WebDAV。恢复时用 `git clone <file>.bundle` 即可。
 
 ## 架构
 
 ```
-GitHub Actions（每天 02:00 北京时间，cron）
-   │ curl /run?key=TRIGGER_KEY
+GitHub Actions（每天 00:00 / 12:00 北京时间，cron）
+   │ checkout 完整历史 → git bundle → curl PUT
    ▼
-Cloudflare Worker: auto-backup（真正干活：下载→上传→清理旧备份）
-   ▼
-https://p.lyrnox.com/dav/<repo>-YYYYMMDD.tar.gz
+https://p.lyrnox.com/dav/<repo>-YYYYMMDD-HHMM.bundle
 ```
 
-为什么不用 Worker 自带的 cron trigger：
-账号是 Workers 免费版，cron trigger 名额（5 个）已用满，
-所以定时改由 GitHub Actions 触发，Worker 只负责执行。
-以后升级到 Workers Paid 的话，把 `wrangler.toml` 里的 `[triggers]` 配上、
-重新 `wrangler deploy` 即可切回 Worker 原生 cron。
+为什么不用 Cloudflare Worker：
+Worker 里跑不了 git，只能下 HEAD 快照（旧方案 `tar.gz`）。
+要备份完整历史，必须在 Actions runner 里 `git clone`，
+所以下载/打包/上传全部挪到 Actions 里做。
 
-## 必需的 Secrets
+`src/index.js` 里的旧 Worker（HEAD 快照 + 只保留 4 份）已不再被触发，
+留着备用，不用管；也可以在 Cloudflare Dashboard 里删掉 `auto-backup`。
 
-### 1. Cloudflare Worker 的 Secrets
-
-Cloudflare Dashboard → Workers & Pages → auto-backup →
-Settings → Variables and Secrets → Add secret：
-
-| 名称 | 说明 |
-|---|---|
-| `GITHUB_TOKEN` | fine-grained PAT：https://github.com/settings/tokens?type=beta 新建，只勾选 `AstroPages` 和 `Blog-APK` 两个仓库，权限给 **Contents: Read-only** |
-| `WEBDAV_PASS` | `p.lyrnox.com/dav` 的密码（账号 `lyrnox` 已在 vars 里配好） |
-| `TRIGGER_KEY` | 手动触发/定时触发用的口令，自己定一串随机字符 |
-
-普通变量（部署时已配好，不用动）：`WEBDAV_USER=lyrnox`、`KEEP=4`
-
-### 2. GitHub 仓库的 Secret
+## 必需的 Secrets（GitHub 仓库）
 
 仓库页面 → Settings → Secrets and variables → Actions →
 New repository secret：
 
-| 名称 | 值 |
+| 名称 | 说明 |
 |---|---|
-| `TRIGGER_KEY` | 和上面 Worker 里设置的 **同一个值** |
+| `BACKUP_PAT` | classic PAT，scope 勾 `repo`，用来 clone 两个私有仓库（`GITHUB_TOKEN` 跨不了仓库） |
+| `WEBDAV_USER` | `p.lyrnox.com/dav` 的账号 |
+| `WEBDAV_PASS` | `p.lyrnox.com/dav` 的密码 |
 
-## 定时 workflow（需在网页手动创建）
+## 定时 workflow（需用 PAT 推送）
 
-`.github/workflows/daily-backup.yml` 因为 OAuth token 缺 `workflow`
-权限，无法用命令行推送，请在仓库网页手动创建：
-
-1. 仓库页面 → Add file → Create new file
-2. 文件名填 `.github/workflows/daily-backup.yml`
-3. 内容见本仓库 `.github/workflows/daily-backup.yml`（已放在同名路径下备查）
-4. Commit changes
-
-之后每天 02:00（北京时间）自动跑。想立刻验证：
-Actions 页面 → daily-backup → Run workflow 手动跑一次，看日志输出。
-
-## 手动触发 Worker（不用等定时）
-
-```
-https://auto-backup.lyrnox.workers.dev/run?key=TRIGGER_KEY
-```
-
-返回 JSON，包含每个仓库的上传结果和清理掉的旧文件。
-定时任务的执行情况也可以在 Dashboard → auto-backup → Logs 里看
-（`backup done {...}` / `backup failed ...`）。
-
-## 本地重新部署 Worker
+`.github/workflows/backup.yml` 因为 OAuth token 缺 `workflow` 权限，
+用命令行推不上去，需要 classic PAT（scope 勾 `repo` + `workflow`）：
 
 ```bash
-python3 deploy_worker.py <account_id> auto-backup src/index.js
+cd ~/workspace/auto-backup-worker
+git push  # 用 PAT 做密码，或 GH_TOKEN=xxx git push
 ```
 
-用的是账号上已连接的 Cloudflare 凭证，不需要在本地配 token。
+之后每天 00:00 / 12:00（北京时间）自动跑。
+想立刻验证：Actions 页面 → repo-backup → Run workflow 手动跑一次，
+看日志输出，并去 `https://p.lyrnox.com/dav/` 确认 `.bundle` 文件在。
+
+## 存储增长提醒
+
+AstroPages 的 bundle 约 44MB，一天两次 ≈ 88MB/天 ≈ 32GB/年，
+加上 Blog-APK（很小）。按“永不删除”策略，网盘空间会持续增长，
+以后空间吃紧了再考虑归档或清理。
