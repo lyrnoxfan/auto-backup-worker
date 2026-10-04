@@ -1,13 +1,16 @@
 # auto-backup-worker
 
 每天 00:00 和 12:00（北京时间）自动把两个私有仓库的**完整 git 历史**
-打成 `git bundle`，上传到 `https://p.lyrnox.com/dav/`。
+打成 `git bundle`（再包一层 gzip），上传到 `https://p.lyrnox.com/dav/`。
 旧备份**永不删除**，只增不减。
 
 - 仓库：`xxxooooxxx/AstroPages`（网站）、`xxxooooxxx/Blog-APK`（App）
-- 文件名：`AstroPages-20261004-1200.bundle`、`Blog-APK-20261004-0000.bundle`
+- 文件名：`AstroPages-20261004-1200.bundle.gz`、`Blog-APK-20261004-0000.bundle.gz`
 - 方式：GitHub Actions 里 `git clone` 完整历史 → `git bundle create --all`
-  → `curl` PUT 到 WebDAV。恢复时用 `git clone <file>.bundle` 即可。
+  → `gzip` → `curl` PUT 到 WebDAV。恢复时 `gunzip` 再 `git clone <file>.bundle`。
+- 包 gzip 的原因：p.lyrnox.com 的 WebDAV PUT 会被转到图床的 HuggingFace
+  上传通道，HF 对小二进制文件可能误判为文本走直接提交然后拒收；
+  `.gz` 能稳定走 LFS 通道（2026-10-04 实测）。
 
 ## 架构
 
@@ -49,7 +52,7 @@ git push  # 用 PAT 做密码，或 GH_TOKEN=xxx git push
 
 之后每天 00:00 / 12:00（北京时间）自动跑。
 想立刻验证：Actions 页面 → repo-backup → Run workflow 手动跑一次，
-看日志输出，并去 `https://p.lyrnox.com/dav/` 确认 `.bundle` 文件在。
+看日志输出，并去 `https://p.lyrnox.com/dav/` 确认 `.bundle.gz` 文件在。
 
 ## 存储增长提醒
 
