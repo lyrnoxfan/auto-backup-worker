@@ -1,7 +1,8 @@
 # auto-backup-worker
 
 每天 00:00 和 12:00（北京时间）自动把两个私有仓库的**完整 git 历史**
-打成 `git bundle`（再包一层 gzip），上传到 `https://p.lyrnox.com/dav/`。
+打成 `git bundle`（再包一层 gzip），上传到 `https://p.lyrnox.com/dav/backups/`
+（单独文件夹，根目录不放备份文件）。
 旧备份**永不删除**，只增不减。
 
 - 仓库：`xxxooooxxx/AstroPages`（网站）、`xxxooooxxx/Blog-APK`（App）
@@ -16,9 +17,9 @@
 
 ```
 GitHub Actions（每天 00:00 / 12:00 北京时间，cron）
-   │ checkout 完整历史 → git bundle → curl PUT
+   │ checkout 完整历史 → git bundle → gzip → curl PUT
    ▼
-https://p.lyrnox.com/dav/<repo>-YYYYMMDD-HHMM.bundle
+https://p.lyrnox.com/dav/backups/<repo>-YYYYMMDD-HHMM.bundle.gz
 ```
 
 为什么不用 Cloudflare Worker：
@@ -52,7 +53,7 @@ git push  # 用 PAT 做密码，或 GH_TOKEN=xxx git push
 
 之后每天 00:00 / 12:00（北京时间）自动跑。
 想立刻验证：Actions 页面 → repo-backup → Run workflow 手动跑一次，
-看日志输出，并去 `https://p.lyrnox.com/dav/` 确认 `.bundle.gz` 文件在。
+看日志输出，并去 `https://p.lyrnox.com/dav/backups/` 确认 `.bundle.gz` 文件在。
 
 ## 存储增长提醒
 
