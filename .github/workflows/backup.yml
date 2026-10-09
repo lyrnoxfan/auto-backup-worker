@@ -1,5 +1,5 @@
 # 每天 00:00 和 12:00（北京时间）把两个私有仓库的完整 git 历史
-# 打成 git bundle，gzip 压缩后上传到 https://p.lyrnox.com/dav/
+# 打成 git bundle，gzip 压缩后上传到 https://p.lyrnox.com/dav/backups/
 # 文件名：<repo>-YYYYMMDD-HHMM.bundle.gz（带小时，区分一天两次）
 #
 # 注意：按用户要求，旧备份永不删除，只增不减。
@@ -62,7 +62,7 @@ jobs:
           FILE="${{ matrix.repo }}-${TS}.bundle.gz"
           code=$(curl -s -m 600 -u "${{ secrets.WEBDAV_USER }}:${{ secrets.WEBDAV_PASS }}" \
             -T "$FILE" -w "%{http_code}" -o /tmp/dav.out \
-            "https://p.lyrnox.com/dav/$FILE")
+            "https://p.lyrnox.com/dav/backups/$FILE")
           echo "HTTP $code"
           cat /tmp/dav.out; echo
           if [ "$code" != "200" ] && [ "$code" != "201" ] && [ "$code" != "204" ]; then
