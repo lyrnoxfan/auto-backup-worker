@@ -16,51 +16,45 @@ jobs:
           WEBDAV_USER: ${{ secrets.WEBDAV_USER }}
           WEBDAV_PASS: ${{ secrets.WEBDAV_PASS }}
         run: |
-          python3 - <<'EOF'
-          import base64, os, re, urllib.error, urllib.parse, urllib.request
-          import xml.etree.ElementTree as ET
-
-          user = os.environ['WEBDAV_USER']
-          pw = os.environ['WEBDAV_PASS']
-          base = 'https://p.lyrnox.com/dav'
-          auth = 'Basic ' + base64.b64encode(f'{user}:{pw}'.encode()).decode()
-
-          def call(method, url, headers=None, data=None):
-              r = urllib.request.Request(url, data=data, method=method)
-              r.add_header('Authorization', auth)
-              for k, v in (headers or {}).items():
-                  r.add_header(k, v)
-              return urllib.request.urlopen(r)
+          set -u
+          BASE="https://p.lyrnox.com/dav"
+          AUTH="$WEBDAV_USER:$WEBDAV_PASS"
 
           # 1. 列出根目录
-          body = b'<?xml version="1.0"?><propfind xmlns="DAV:"><prop><displayname/></prop></propfind>'
-          xml = call('PROPFIND', base + '/', {'Depth': '1', 'Content-Type': 'application/xml'}, body).read().decode()
-          names = []
-          for m in re.finditer(r'<[^>]*href>([^<]*)</[^>]*href>', xml):
-              n = urllib.parse.unquote(m.group(1)).strip('/').split('/')[-1]
-              if n and (n.startswith('AstroPages-') or n.startswith('Blog-APK-')):
-                  names.append(n)
-          print(f'root backup files: {len(names)}')
-          for n in names:
-              print('  ' + n)
+          curl -s -m 60 -u "$AUTH" -X PROPFIND -H "Depth: 1" \
+            -H "Content-Type: application/xml" \
+            --data '<?xml version="1.0"?><propfind xmlns="DAV:"><prop><displayname/></prop></propfind>' \
+            "$BASE/" -o /tmp/list.xml
+          echo "--- root listing ---"
+          grep -o '<D:href>[^<]*</D:href>' /tmp/list.xml | head -40
 
           # 2. 逐个 MOVE 进 backups/
-          for n in names:
-              src = f'{base}/{urllib.parse.quote(n)}'
-              dst = f'{base}/backups/{urllib.parse.quote(n)}'
-              try:
-                  resp = call('MOVE', src, {'Destination': dst})
-                  print(f'MOVE {n} -> {resp.status}')
-              except urllib.error.HTTPError as e:
-                  print(f'MOVE {n} FAILED: {e.code} {e.read()[:300]}')
-                  raise SystemExit(1)
+          moved=0
+          for href in $(grep -o '<D:href>[^<]*</D:href>' /tmp/list.xml | sed 's/<[^>]*>//g'); do
+            name=$(basename "$href")
+            case "$name" in
+              AstroPages-*|Blog-APK-*)
+                code=$(curl -s -m 60 -o /dev/null -w "%{http_code}" -u "$AUTH" -X MOVE \
+                  -H "Destination: $BASE/backups/$name" \
+                  "$BASE/$name")
+                echo "MOVE $name -> HTTP $code"
+                if [ "$code" != "200" ] && [ "$code" != "201" ] && [ "$code" != "204" ]; then
+                  echo "MOVE failed for $name"
+                  exit 1
+                fi
+                moved=$((moved + 1))
+                ;;
+            esac
+          done
+          echo "moved: $moved"
 
           # 3. 复查根目录
-          xml = call('PROPFIND', base + '/', {'Depth': '1', 'Content-Type': 'application/xml'}, body).read().decode()
-          left = [urllib.parse.unquote(m.group(1)).strip('/').split('/')[-1]
-                  for m in re.finditer(r'<[^>]*href>([^<]*)</[^>]*href>', xml)]
-          left = [n for n in left if n.startswith('AstroPages-') or n.startswith('Blog-APK-')]
-          print(f'remaining in root: {left}')
-          assert not left, 'some files were not moved'
-          print('migration done')
-          EOF
+          curl -s -m 60 -u "$AUTH" -X PROPFIND -H "Depth: 1" \
+            -H "Content-Type: application/xml" \
+            --data '<?xml version="1.0"?><propfind xmlns="DAV:"><prop><displayname/></prop></propfind>' \
+            "$BASE/" -o /tmp/list2.xml
+          left=$(grep -o '<D:href>[^<]*</D:href>' /tmp/list2.xml | sed 's/<[^>]*>//g' | xargs -n1 basename | grep -E '^(AstroPages-|Blog-APK-)' || true)
+          if [ -n "$left" ]; then
+            echo "still in root:"; echo "$left"; exit 1
+          fi
+          echo "migration done, root clean"
