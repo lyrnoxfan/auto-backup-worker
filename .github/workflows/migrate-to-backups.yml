@@ -1,0 +1,66 @@
+# 一次性迁移：把 /dav/ 根目录下的旧备份文件搬进 /dav/backups/
+# 跑完即删这个文件。匹配规则：AstroPages-* / Blog-APK-* 开头的文件。
+# 用户的其他文件（数字前缀的上传）一律不动。
+name: migrate-to-backups-folder
+
+on:
+  workflow_dispatch:
+
+jobs:
+  migrate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Move backup files into /dav/backups/
+        env:
+          WEBDAV_USER: ${{ secrets.WEBDAV_USER }}
+          WEBDAV_PASS: ${{ secrets.WEBDAV_PASS }}
+        run: |
+          python3 - <<'EOF'
+          import base64, os, re, urllib.error, urllib.parse, urllib.request
+          import xml.etree.ElementTree as ET
+
+          user = os.environ['WEBDAV_USER']
+          pw = os.environ['WEBDAV_PASS']
+          base = 'https://p.lyrnox.com/dav'
+          auth = 'Basic ' + base64.b64encode(f'{user}:{pw}'.encode()).decode()
+
+          def call(method, url, headers=None, data=None):
+              r = urllib.request.Request(url, data=data, method=method)
+              r.add_header('Authorization', auth)
+              for k, v in (headers or {}).items():
+                  r.add_header(k, v)
+              return urllib.request.urlopen(r)
+
+          # 1. 列出根目录
+          body = b'<?xml version="1.0"?><propfind xmlns="DAV:"><prop><displayname/></prop></propfind>'
+          xml = call('PROPFIND', base + '/', {'Depth': '1', 'Content-Type': 'application/xml'}, body).read().decode()
+          names = []
+          for m in re.finditer(r'<[^>]*href>([^<]*)</[^>]*href>', xml):
+              n = urllib.parse.unquote(m.group(1)).strip('/').split('/')[-1]
+              if n and (n.startswith('AstroPages-') or n.startswith('Blog-APK-')):
+                  names.append(n)
+          print(f'root backup files: {len(names)}')
+          for n in names:
+              print('  ' + n)
+
+          # 2. 逐个 MOVE 进 backups/
+          for n in names:
+              src = f'{base}/{urllib.parse.quote(n)}'
+              dst = f'{base}/backups/{urllib.parse.quote(n)}'
+              try:
+                  resp = call('MOVE', src, {'Destination': dst})
+                  print(f'MOVE {n} -> {resp.status}')
+              except urllib.error.HTTPError as e:
+                  print(f'MOVE {n} FAILED: {e.code} {e.read()[:300]}')
+                  raise SystemExit(1)
+
+          # 3. 复查根目录
+          xml = call('PROPFIND', base + '/', {'Depth': '1', 'Content-Type': 'application/xml'}, body).read().decode()
+          left = [urllib.parse.unquote(m.group(1)).strip('/').split('/')[-1]
+                  for m in re.finditer(r'<[^>]*href>([^<]*)</[^>]*href>', xml)]
+          left = [n for n in left if n.startswith('AstroPages-') or n.startswith('Blog-APK-')]
+          print(f'remaining in root: {left}')
+          assert not left, 'some files were not moved'
+          print('migration done')
+          EOF
