@@ -2,6 +2,11 @@
 # 打成 git bundle，gzip 压缩后上传到 https://p.lyrnox.com/dav/backups/
 # 文件名：<repo>-YYYYMMDD-HHMM.bundle.gz（带小时，区分一天两次）
 #
+# 2026-12-03 分片：AstroPages 包已 121MB，p.lyrnox.com 经 Cloudflare、
+# 单文件上限 100MB，整包 PUT 必回 413。改成 80MB 一片（每片都带 .gz 后缀，
+# 走 HF 的 LFS 通道），按序上传。恢复：按字典序 cat 各片还原成整包，
+# gunzip 后 git clone 即可。小包（<80MB，如 Blog-APK）只切出一片 part00。
+#
 # 注意：按用户要求，旧备份永不删除，只增不减。
 #
 # 为什么包一层 gzip：p.lyrnox.com 跑的是 cloudflare-imgbed，
@@ -55,18 +60,23 @@ jobs:
           git bundle verify "../$FILE"
           # 包一层 gzip：见文件头注释（HF 渠道对裸 .bundle 会误判文本而拒收）
           gzip -c "../$FILE" > "../$FILE.gz"
-          ls -lh "../$FILE.gz"
+          # 见文件头：单文件超 100MB 会被 Cloudflare 413 拦下，切成 80MB 一片
+          split -b 80M -d --additional-suffix=.gz "../$FILE.gz" "../$FILE.gz.part"
+          ls -lh "../$FILE.gz.part"*.gz
 
       - name: Upload to WebDAV
         run: |
+          # 分片按字典序传（part00, part01, ...）；恢复时按序 cat 各片还原
           FILE="${{ matrix.repo }}-${TS}.bundle.gz"
-          code=$(curl -s -m 600 -u "${{ secrets.WEBDAV_USER }}:${{ secrets.WEBDAV_PASS }}" \
-            -T "$FILE" -w "%{http_code}" -o /tmp/dav.out \
-            "https://p.lyrnox.com/dav/backups/$FILE")
-          echo "HTTP $code"
-          cat /tmp/dav.out; echo
-          if [ "$code" != "200" ] && [ "$code" != "201" ] && [ "$code" != "204" ]; then
-            echo "webdav upload failed with HTTP $code"
-            exit 1
-          fi
-          echo "uploaded $FILE"
+          for part in "$FILE.part"*.gz; do
+            code=$(curl -s -m 600 -u "${{ secrets.WEBDAV_USER }}:${{ secrets.WEBDAV_PASS }}" \
+              -T "$part" -w "%{http_code}" -o /tmp/dav.out \
+              "https://p.lyrnox.com/dav/backups/$part")
+            echo "PUT $part -> HTTP $code"
+            cat /tmp/dav.out; echo
+            if [ "$code" != "200" ] && [ "$code" != "201" ] && [ "$code" != "204" ]; then
+              echo "webdav upload failed with HTTP $code"
+              exit 1
+            fi
+            echo "uploaded $part"
+          done
